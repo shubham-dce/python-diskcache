@@ -40,6 +40,11 @@ setup(
     cmdclass={'test': Tox},
     python_requires='>=3',
     install_requires=[],
+    entry_points={
+        'console_scripts' : [
+            'diskcache = diskcache.cli:main',
+        ]
+    },
     classifiers=(
         'Development Status :: 5 - Production/Stable',
         'Intended Audience :: Developers',
