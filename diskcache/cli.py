@@ -266,6 +266,36 @@ def cmd_export(cache, args):
     print(f"{len(items)} item(s) exported to '{args.file}'")
     return 0
 
+def cmd_import(cache, args):
+    """Handle the 'import' subcommand: restore cache contents from a portable file."""
+    try:
+        with open(args.file, 'rb') as f:
+            items = pickle.load(f)
+    except OSError as e:
+        print(f"Error: could not read '{args.file}': {e}")
+        return 1
+    except pickle.UnpicklingError as e:
+        print(f"Error: '{args.file}' is not a valid export file: {e}")
+        return 1
+
+    if not args.yes:
+        prompt = "This will overwrite existing cache data with matching keys. Continue?"
+        if not confirm(prompt):
+            print("Operation Aborted!")
+            return 1
+
+    imported = 0
+    try:
+        for item in items:
+            cache.set(item['key'], item['value'], expire=item['expire'], tag=item['tag'])
+            imported += 1
+    except Timeout:
+        print(f"Error: Timeout occurred after importing {imported} item(s)")
+        return 1
+
+    print(f"{imported} item(s) imported from '{args.file}'")
+    return 0
+
 def build_parser():
     """Build the top level parser and its subparser.
     """
@@ -420,6 +450,14 @@ def build_parser():
     export_parser = subparsers.add_parser('export', help='Export the cache data to a portable file')
     export_parser.add_argument('file', help='File path to which data to be exported')
 
+    import_parser = subparsers.add_parser('import', help='Import cache data from a portable file')
+    import_parser.add_argument('file', help='File path from which data is to be imported')
+    import_parser.add_argument(
+        '-y', '--yes',
+        action='store_true',
+        help='skip confirmation prompt'
+    )
+
     return parser, subparsers
 
 def main(argv=None):
@@ -456,6 +494,7 @@ def main(argv=None):
         'evict' : cmd_evict,
         'check' : cmd_check,
         'export' : cmd_export,
+        'import' : cmd_import,
     }
 
     handler = commands[args.command]

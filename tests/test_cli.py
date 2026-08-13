@@ -21,7 +21,8 @@ from diskcache.cli import (
     cmd_cull,
     cmd_evict,
     cmd_check,
-    cmd_export
+    cmd_export,
+    cmd_import
 )
 from diskcache.core import Cache, Timeout
 
@@ -493,4 +494,97 @@ def test_export_fails_gracefully_on_invalid_path(cache, tmp_path, capsys):
 
     assert res == 1
     assert "Error" in captured.out
-        
+
+class FakeImportArgs:
+    """Fake class for mirroring arguments fot the import command"""
+    def __init__(self, file=None, yes=False):
+        self.file = file
+        self.yes = yes
+
+# also checks that -y/--yes flag skips the prompt
+def test_import_restores_all_items(cache, tmp_path, capsys):
+    export_path = tmp_path / "backup.pkl"
+    items = [
+        {'key': 'xen', 'value': 5, 'expire': None, 'tag': 'fruit'},
+        {'key': 'cola', 'value': 10, 'expire': None, 'tag': None},
+    ]
+    with open(export_path, 'wb') as f:
+        pickle.dump(items, f)
+
+    res = cmd_import(cache, FakeImportArgs(file=str(export_path), yes=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "2 item(s) imported" in captured.out
+    assert cache.get('xen') == 5
+    assert cache.get('cola') == 10
+
+def test_import_prompts_and_proceeds_on_yes(cache, tmp_path, monkeypatch):
+    export_path = tmp_path / "backup.pkl"
+    items = [{'key': 'xen', 'value': 5, 'expire': None, 'tag': None}]
+    with open(export_path, 'wb') as f:
+        pickle.dump(items, f)
+
+    monkeypatch.setattr('builtins.input', lambda _: 'y')
+
+    res = cmd_import(cache, FakeImportArgs(file=str(export_path), yes=False))
+
+    assert res == 0
+    assert cache.get('xen') == 5
+
+def test_import_prompts_and_aborts_on_no(cache, tmp_path, monkeypatch, capsys):
+    export_path = tmp_path / "backup.pkl"
+    items = [{'key': 'xen', 'value': 5, 'expire': None, 'tag': None}]
+    with open(export_path, 'wb') as f:
+        pickle.dump(items, f)
+    monkeypatch.setattr('builtins.input', lambda _: 'n')
+
+    res = cmd_import(cache, FakeImportArgs(file=str(export_path), yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Aborted" in captured.out
+
+def test_import_fails_gracefully_on_missing_file(cache, tmp_path, capsys):
+    missing_path = tmp_path / "does-not-exist.pkl"
+    res = cmd_import(cache, FakeImportArgs(file=str(missing_path), yes=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Error" in captured.out
+
+def test_import_fails_gracefully_on_corrupted_file(cache, tmp_path, capsys):
+    bad_path = tmp_path / "not-a-pickle.pkl"
+    with open(bad_path, 'wb') as f:
+        f.write(b"this is definitely not valid pickle data \x00\x01\x02")
+
+    res = cmd_import(cache, FakeImportArgs(file=str(bad_path), yes=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Error" in captured.out
+
+def test_import_reports_partial_count_on_timeout(cache, tmp_path, monkeypatch, capsys):
+    export_path = tmp_path / "backup.pkl"
+    items = [
+        {'key': 'xen', 'value': 5, 'expire': None, 'tag': None},
+        {'key': 'cola', 'value': 10, 'expire': None, 'tag': None},
+        {'key': 'soap', 'value': 20, 'expire': None, 'tag': None},
+    ]
+    with open(export_path, 'wb') as f:
+        pickle.dump(items, f)
+
+    call_count = [0]
+
+    def fake_set_that_fails_on_second_call(key, value, expire=None, tag=None):
+        call_count[0] += 1
+        if call_count[0] == 2:
+            raise Timeout()
+
+    monkeypatch.setattr(cache, 'set', fake_set_that_fails_on_second_call)
+
+    res = cmd_import(cache, FakeImportArgs(file=str(export_path), yes=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "1" in captured.out
