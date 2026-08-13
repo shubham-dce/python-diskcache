@@ -69,6 +69,55 @@ def cmd_delete(cache, args):
 
     return 0
 
+@handle_timeout('touching')
+def cmd_touch(cache, args):
+    """Handle the 'touch' subcommand: update the expire time"""
+    touched = cache.touch(args.key, expire=args.expire)
+    if not touched:
+        print(f"Error: key '{args.key}' not found or alread expired.")
+        return 1
+
+    if touched:
+        print(f"expire time updated for key: {args.key}")
+    return 0
+
+@handle_timeout('popping')
+def cmd_pop(cache, args):
+    """Handle the 'pop' subcommand: remove corresponding item for key from the cache and returns value"""
+    popped = cache.pop(args.key, default=_MISSING, expire_time=args.expire_time, tag=args.tag)
+
+    value = popped[0] if args.expire_time or args.tag else popped
+
+    if value is _MISSING:
+        print(f"Error: key '{args.key}' not found")
+        return 1
+
+    if args.expire_time and args.tag:
+        _, expire_time, tag = popped
+        print(f"value: {value} - expire_time: {expire_time} - tag: {tag}")
+    elif args.expire_time:
+        _, expire_time = popped
+        print(f"value: {value} - expire_time: {expire_time}")
+    elif args.tag:
+        _, tag = popped
+        print(f"value: {value} - tag: {tag}")
+    else:
+        print(f"value: {value}")
+
+    return 0
+
+@handle_timeout('incrementing')
+def cmd_incr(cache, args):
+    increased = cache.incr(args.key, delta=args.delta, default=args.default)
+    print(increased)
+    return 0
+
+@handle_timeout('decrementing')
+def cmd_decr(cache, args):
+    decreased = cache.decr(args.key, delta=args.delta, default=args.default)
+    print(decreased)
+    return 0
+
 def build_parser():
     """Build the top level parser and its subparser.
     """
@@ -129,6 +178,58 @@ def build_parser():
     delete_parser = subparsers.add_parser('delete', help='Delete a key from the cache')
     delete_parser.add_argument('key', help='the key to delete')
 
+    touch_parser = subparsers.add_parser('touch', help='Update the expire time of a key')
+    touch_parser.add_argument('key', help='the key to touch')
+    touch_parser.add_argument(
+        '--expire',
+        type=float,
+        default=None,
+        help='seconds until the key expires (default: no expiry)'
+    )
+
+    pop_parser = subparsers.add_parser('pop', help='Remove and return the value for a key')
+    pop_parser.add_argument('key', help='the key to pop')
+    pop_parser.add_argument(
+        '--expire-time', # hyphen b/w expire and time converts to underscore by argparse
+        action='store_true',  # if --expire-time flag is present in command then set the flag to true
+        help='also print the expire time of the key'
+    )
+    pop_parser.add_argument(
+        '--tag',
+        action='store_true',   # if --tag flag is present in the command then set the flag to true
+        help='also print the tag of the key'
+    )
+
+    incr_parser = subparsers.add_parser('incr', help='Increment the value of a key')
+    incr_parser.add_argument('key', help='the key to increment')
+    incr_parser.add_argument(
+        '--delta',
+        type=int,
+        default=1,
+        help='amount to increment by (default: 1)'
+    )
+    incr_parser.add_argument(
+        '--default',
+        type=int,
+        default=0,
+        help='value to use if the key is missing (default: 0)'
+    )
+
+    decr_parser = subparsers.add_parser('decr', help='Decrement the value of a key')
+    decr_parser.add_argument('key', help='the key to decrement')
+    decr_parser.add_argument(
+        '--delta',
+        type=int,
+        default=1,
+        help='amount to decrement by (default: 1)'
+    )
+    decr_parser.add_argument(
+        '--default',
+        type=int,
+        default=0,
+        help='value to use if the key is missing (default: 0)'
+    )
+
     return parser, subparsers
 
 def main(argv=None):
@@ -151,6 +252,10 @@ def main(argv=None):
         'set' : cmd_set,
         'add' : cmd_add,
         'delete' : cmd_delete,
+        'touch' : cmd_touch,
+        'pop' : cmd_pop,
+        'incr' : cmd_incr,
+        'decr' : cmd_decr,
     }
 
     handler = commands[args.command]
