@@ -160,6 +160,16 @@ def cmd_stats(cache, args):
 @handle_timeout('clearing')
 def cmd_clear(cache, args):
     """Handle the 'clear' subcommand: clears the entire cache and returns the number of items removed."""
+
+    length = len(cache)
+    prompt = f"This will remove all {length} items from the cache. Do you want to continue?"
+    
+    if not args.yes:
+        confirmation = confirm(prompt=prompt)
+        if not confirmation:
+            print("Operation Aborted!")
+            return 1
+
     cleared = cache.clear()
     print(f"{cleared} items cleared from the cache.")
     return 0
@@ -181,6 +191,14 @@ def cmd_cull(cache, args):
 # explicit Timeout handling needed due to different shape
 def cmd_evict(cache, args):
     "Handle the 'evict' subcommand: removes and returns the number of items removed with a specific tag from cache."
+
+    prompt = f"This will remove all items tagged '{args.tag}'. Do you want to continue?"
+    if not args.yes:
+        confirmation = confirm(prompt)
+        if not confirmation:
+            print("Operation Aborted!")
+            return 1
+
     try:
         evicted = cache.evict(args.tag)
     except Timeout as e:
@@ -193,7 +211,16 @@ def cmd_evict(cache, args):
 @handle_timeout('checking')
 def cmd_check(cache, args):
     """Handle the 'check' subcommand: verify database and filesystem consistency."""
+    
+    if args.fix and not args.yes:
+        prompt = "This will resolve all the inconsistencies and warnings. Do you want to continue?"
+        confirmation = confirm(prompt)
+        if not confirmation:
+            print("Operation Aborted!")
+            return 1
+    
     checked = cache.check(fix=args.fix)
+
     if(len(checked) == 0):
         print("No warnings found. Database and filesystem are consistent.")
         return 0
@@ -202,6 +229,11 @@ def cmd_check(cache, args):
         for warning in checked:
             print(warning)
         return 1
+
+def confirm(prompt):
+    """Ask the user to confirm a destructive action. Returns ture only on an explicit yes."""
+    response = input(f"{prompt} [y/N]: ").strip().lower()
+    return response in ('y', 'yes')
 
 def build_parser():
     """Build the top level parser and its subparser.
@@ -328,15 +360,30 @@ def build_parser():
     cull_parser = subparsers.add_parser('cull', help='Cull items from the cache until volume is under the size limit')
 
     clear_parser = subparsers.add_parser('clear', help='Remove all items from the cache')
+    clear_parser.add_argument(
+        '-y', '--yes',
+        action='store_true',
+        help='skip confirmation prompt'
+    )
 
     evict_parser = subparsers.add_parser('evict', help='Remove items with a matching tag from the cache')
     evict_parser.add_argument('tag', help='the tag identifying items to evict')
+    evict_parser.add_argument(
+        '-y', '--yes',
+        action='store_true',
+        help='skip confirmation prompt'
+    )
 
     check_parser = subparsers.add_parser('check', help='Verify database and filesystem consistency')
     check_parser.add_argument(
         '--fix',
         action='store_true',
         help='fix the inconsistencies found during checking'
+    )
+    check_parser.add_argument(
+        '-y', '--yes',
+        action='store_true',
+        help='skip confirmation prompt'
     )
 
     return parser, subparsers

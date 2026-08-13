@@ -127,13 +127,14 @@ def test_delete_missing_key_throws_error(cache, capsys):
 
 class FakeExtraArgs:
     """Fake class for mirroring arguments for the touch, pop, incr, and decr commands"""
-    def __init__(self, key=None, expire=None, expire_time=False, tag=False, delta=1, default=0):
+    def __init__(self, key=None, expire=None, expire_time=False, tag=False, delta=1, default=0, yes=False):
         self.key = key
         self.expire = expire
         self.expire_time = expire_time
         self.tag = tag
         self.delta = delta
         self.default = default
+        self.yes = yes
 
 def test_touch_updates_the_expire_time(cache, capsys):
     cache.set("xen", 10, 90)
@@ -297,10 +298,12 @@ def test_timeout_decorator_handles_missing_key_attribute(cache, monkeypatch, cap
     assert res == 1
     assert captured.out.strip() == "Error: Timeout Error occurred while checking volume"
 
+# yes=True also covers the skip-prompt case: no input() is mocked here, so a
+# stray prompt would raise OSError under captured output rather than silently pass
 def test_clear_removes_all_items(cache, capsys):
     cache.set("xen", 5)
     cache.set("cola", 10)
-    res = cmd_clear(cache, FakeExtraArgs())
+    res = cmd_clear(cache, FakeExtraArgs(yes=True))
     captured = capsys.readouterr()
 
     assert res == 0
@@ -338,10 +341,12 @@ def test_cull_removes_items_when_over_size_limit(cache, capsys):
     assert "1 items culled" in captured.out
     assert len(cache) == 0
 
+# yes=True also covers the skip-prompt case: no input() is mocked here, so a
+# stray prompt would raise OSError under captured output rather than silently pass
 def test_evict_removes_items_with_matching_tag(cache, capsys):
     cache.set("xen", 5, tag="fruit")
     cache.set("cola", 10, tag="drink")
-    res = cmd_evict(cache, FakeExtraArgs(tag="fruit"))
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit", yes=True))
     captured = capsys.readouterr()
 
     assert res == 0
@@ -354,17 +359,40 @@ def test_evict_timeout_returns_error_with_partial_count(cache, monkeypatch, caps
 
     monkeypatch.setattr(cache, 'evict', fake_evict_that_times_out)
 
-    res = cmd_evict(cache, FakeExtraArgs(tag="fruit"))
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit", yes=True))
     captured = capsys.readouterr()
 
     assert res == 1
     assert "Timeout occurred after evicting 3 item(s)" in captured.out
     assert "fruit" in captured.out
 
+def test_evict_prompt_and_proceeds_on_yes(cache, monkeypatch, capsys):
+    cache.set("xen", 5, tag="fruit")
+    monkeypatch.setattr('builtins.input', lambda _: 'y')
+
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit", yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert len(cache) == 0
+    assert "items evicted" in captured.out
+
+def test_evict_prompts_and_aborts_on_no(cache, monkeypatch, capsys):
+    cache.set("xen", 5, tag="fruit")
+    monkeypatch.setattr('builtins.input', lambda _: 'n')
+
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit", yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Aborted" in captured.out
+    assert len(cache) == 1  # nothing was actually evicted
+
 class FakeCheckArgs:
     """Fake class for mirroring arguments for the check command"""
-    def __init__(self, fix=False):
+    def __init__(self, fix=False, yes=False):
         self.fix = fix
+        self.yes = yes
 
 def test_check_reports_no_warnings(cache, capsys):
     cache.set("xen", 5)
@@ -384,3 +412,49 @@ def test_check_reports_warnings(cache, monkeypatch, capsys):
     assert "1 warnings found" in captured.out
     assert "warning: bad row" in captured.out
 
+def test_check_skips_prompt_with_yes_flag(cache, capsys):
+    res = cmd_check(cache, FakeCheckArgs(fix=True, yes=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "No warnings found" in captured.out
+
+def test_check_prompt_and_proceeds_on_yes(cache, monkeypatch, capsys):
+    monkeypatch.setattr('builtins.input', lambda _: 'y')
+
+    res = cmd_check(cache, FakeCheckArgs(fix=True, yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "No warnings found" in captured.out
+
+def test_check_prompts_and_aborts_on_no(cache, monkeypatch, capsys):
+    monkeypatch.setattr('builtins.input', lambda _: 'n')
+
+    res = cmd_check(cache, FakeCheckArgs(fix=True, yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Aborted" in captured.out
+
+def test_clear_prompt_and_proceeds_on_yes(cache, monkeypatch, capsys):
+    cache.set("xen", 5)
+    monkeypatch.setattr('builtins.input', lambda _: 'y')
+
+    res = cmd_clear(cache, FakeExtraArgs(yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "items cleared" in captured.out
+    assert len(cache) == 0
+
+def test_clear_prompts_and_aborts_on_no(cache, monkeypatch, capsys):
+    cache.set("xen", 5)
+    monkeypatch.setattr('builtins.input', lambda _: 'n')
+
+    res = cmd_clear(cache, FakeExtraArgs(yes=False))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Aborted" in captured.out
+    assert len(cache) == 1  # nothing was actually cleared
