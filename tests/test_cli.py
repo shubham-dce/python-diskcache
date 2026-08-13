@@ -1,5 +1,5 @@
 import time
-
+import pickle
 import pytest
 from diskcache.cli import (
     resolve_directory,
@@ -20,7 +20,8 @@ from diskcache.cli import (
     cmd_expire,
     cmd_cull,
     cmd_evict,
-    cmd_check
+    cmd_check,
+    cmd_export
 )
 from diskcache.core import Cache, Timeout
 
@@ -458,3 +459,38 @@ def test_clear_prompts_and_aborts_on_no(cache, monkeypatch, capsys):
     assert res == 1
     assert "Aborted" in captured.out
     assert len(cache) == 1  # nothing was actually cleared
+
+class FakeExportArgs:
+    def __init__(self, file):
+        self.file = file
+
+def test_export_writes_all_items_to_file(cache, tmp_path, capsys):
+    cache.set("xen", 5, tag="fruit")
+    cache.set("cola", 10)
+
+    export_path = tmp_path / "backup.pkl"
+    res = cmd_export(cache, FakeExportArgs(file=str(export_path)))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "2 item(s) exported" in captured.out
+
+    with open(export_path, 'rb') as f:
+        items = pickle.load(f)
+
+    assert len(items) == 2
+    xen_item = next(item for item in items if item['key'] == 'xen')
+    assert xen_item['value'] == 5
+    assert xen_item['tag'] == 'fruit'
+    assert xen_item['expire'] is None
+
+def test_export_fails_gracefully_on_invalid_path(cache, tmp_path, capsys):
+    cache.set("xen", 5)
+
+    bad_path = tmp_path / "nonexistent-dir" / "backup.pkl"
+    res = cmd_export(cache, FakeExportArgs(file=str(bad_path)))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Error" in captured.out
+        

@@ -4,6 +4,8 @@ import argparse
 import functools
 import os
 import sys
+import pickle
+import time
 
 from diskcache import __version__
 from diskcache.core import Cache, Timeout
@@ -235,6 +237,35 @@ def confirm(prompt):
     response = input(f"{prompt} [y/N]: ").strip().lower()
     return response in ('y', 'yes')
 
+@handle_timeout('exporting')
+def cmd_export(cache, args):
+    """Handle the 'export' subcommand: back up the cache contents to a portable file."""
+    items = []
+    for key in cache.iterkeys():
+        value, expire_time, tag = cache.get(key, expire_time=True, tag=True)
+
+        if expire_time is not None:
+            expire = expire_time - time.time()
+        else:
+            expire = None
+
+        items.append({
+            'key' : key,
+            'value' : value,
+            'expire' : expire,
+            'tag' : tag,
+        })
+
+    try:
+        with open(args.file, 'wb') as f:
+            pickle.dump(items, f)
+    except OSError as e:
+        print(f"Error: could not write to '{args.file}' : {e}")
+        return 1
+
+    print(f"{len(items)} item(s) exported to '{args.file}'")
+    return 0
+
 def build_parser():
     """Build the top level parser and its subparser.
     """
@@ -386,6 +417,9 @@ def build_parser():
         help='skip confirmation prompt'
     )
 
+    export_parser = subparsers.add_parser('export', help='Export the cache data to a portable file')
+    export_parser.add_argument('file', help='File path to which data to be exported')
+
     return parser, subparsers
 
 def main(argv=None):
@@ -421,6 +455,7 @@ def main(argv=None):
         'clear' : cmd_clear,
         'evict' : cmd_evict,
         'check' : cmd_check,
+        'export' : cmd_export,
     }
 
     handler = commands[args.command]
