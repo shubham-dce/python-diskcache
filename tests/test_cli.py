@@ -1,11 +1,15 @@
 import pytest
 from diskcache.cli import (
     resolve_directory,
-    main, 
-    cmd_set, 
-    cmd_get, 
-    cmd_add, 
-    cmd_delete
+    main,
+    cmd_set,
+    cmd_get,
+    cmd_add,
+    cmd_delete,
+    cmd_touch,
+    cmd_pop,
+    cmd_incr,
+    cmd_decr
 )
 from diskcache.core import Cache, Timeout
 
@@ -46,7 +50,9 @@ class FakeCoreArgs:
 
 @pytest.fixture
 def cache(tmp_path):
-    return Cache(str(tmp_path))
+    c = Cache(str(tmp_path))
+    yield c
+    c.close() 
 
 def test_get_existing_key_returns_value(cache, capsys):
     cache.set("xen", 5)
@@ -107,6 +113,120 @@ def test_delete_missing_key_throws_error(cache, capsys):
 
     assert res == 1
     assert "not found" in captured.out
-    
-    
+
+class FakeExtraArgs:
+    """Fake class for mirroring arguments for the touch, pop, incr, and decr commands"""
+    def __init__(self, key=None, expire=None, expire_time=False, tag=False, delta=1, default=0):
+        self.key = key
+        self.expire = expire
+        self.expire_time = expire_time
+        self.tag = tag
+        self.delta = delta
+        self.default = default
+
+def test_touch_updates_the_expire_time(cache, capsys):
+    cache.set("xen", 10, 90)
+    res = cmd_touch(cache, FakeExtraArgs(key="xen", expire=120))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "updated" in captured.out
+
+def test_touch_throws_error_on_missing_key(cache, capsys):
+    res = cmd_touch(cache, FakeExtraArgs(key="xen", expire=120))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "not found" in captured.out
+
+def test_touch_timeout_returns_error(cache, monkeypatch, capsys):
+    def fake_timeout_func(key, expire=None):
+        raise Timeout()
+
+    monkeypatch.setattr(cache, 'touch', fake_timeout_func)
+
+    res = cmd_touch(cache, FakeExtraArgs(key="xen", expire=120))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Timeout Error" in captured.out
+
+def test_pop_returns_value_and_remove_existing_key(cache, capsys):
+    cache.set("xen", 12)
+    res = cmd_pop(cache, FakeExtraArgs(key="xen"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "12" in captured.out
+
+# verifying the key does not exists anymore in the cache
+    status = cmd_get(cache, FakeCoreArgs(key="xen"))
+    captured2 = capsys.readouterr()
+
+    assert status == 1
+    assert "not found" in captured2.out
+
+def test_pop_returns_value_and_expire_time(cache, capsys):
+    cache.set("xen", 12, expire=90)
+    res = cmd_pop(cache, FakeExtraArgs(key="xen", expire_time=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "12" in captured.out
+    assert "expire_time" in captured.out
+
+def test_pop_returns_value_and_tag(cache, capsys):
+    cache.set("xen", 12, tag="fruit")
+    res = cmd_pop(cache, FakeExtraArgs(key="xen", tag=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "12" in captured.out
+    assert "fruit" in captured.out
+
+def test_pop_returns_value_expire_time_and_tag(cache, capsys):
+    cache.set("xen", 12, expire=90, tag="fruit")
+    res = cmd_pop(cache, FakeExtraArgs(key="xen", expire_time=True, tag=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "12" in captured.out
+    assert "expire_time" in captured.out
+    assert "fruit" in captured.out
+
+def test_pop_throws_not_found_on_missing_key(cache, capsys):
+    res = cmd_pop(cache, FakeExtraArgs(key="xen"))
+    captured = capsys.readouterr()
+    assert res == 1
+    assert "not found" in captured.out
+
+def test_incr_increments_value(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_incr(cache, FakeExtraArgs(key="xen"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "6" in captured.out
+
+def test_incr_missing_key_uses_default(cache, capsys):
+    res = cmd_incr(cache, FakeExtraArgs(key="xen", default=10))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "11" in captured.out
+
+def test_decr_decrements_value(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_decr(cache, FakeExtraArgs(key="xen"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "4" in captured.out
+
+def test_decr_missing_key_uses_default(cache, capsys):
+    res = cmd_decr(cache, FakeExtraArgs(key="xen", default=10))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "9" in captured.out
 
