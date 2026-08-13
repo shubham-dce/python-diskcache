@@ -29,7 +29,11 @@ def handle_timeout(action):
             try:
                 return func(cache, args)
             except Timeout:
-                print(f"Error: Timeout Error occurred while {action} the value of '{args.key}'")
+                key = getattr(args, 'key', None)
+                if key is not None:
+                    print(f"Error: Timeout Error occurred while {action} the value of '{key}'")
+                else:
+                    print(f"Error: Timeout Error occurred while {action}")
                 return 1
         return wrapper
     return decorator
@@ -116,6 +120,41 @@ def cmd_incr(cache, args):
 def cmd_decr(cache, args):
     decreased = cache.decr(args.key, delta=args.delta, default=args.default)
     print(decreased)
+    return 0
+
+@handle_timeout('checking volume')
+def cmd_volume(cache, args):
+    """Handle the 'volume' subcommand: prints the total on-disk size of the cache"""
+    total_size = cache.volume()
+    print(f"{total_size} bytes ({total_size / 1024:.2f} KB, {total_size / (1024 ** 2):.2f} MB)")
+    return 0
+
+@handle_timeout('counting')
+def cmd_count(cache, args):
+    """Handle the 'count' subcommand: prints the number of items in the cache."""
+    count = len(cache)
+    print(count)
+    return 0
+
+# no handle_timeout needed
+def cmd_keys(cache, args):
+    """Handle the 'keys' subcommand: list all the keys in the cache"""
+    not_found = True
+    for key in cache.iterkeys():
+        not_found = False
+        print(key)
+
+    if not_found:
+        print("No keys found")
+        return 1
+
+    return 0
+
+@handle_timeout('checking stats')
+def cmd_stats(cache, args):
+    """Handle the 'stats' subcommand: show cache hit/miss statistics."""
+    hits, misses = cache.stats()
+    print(f"hits: {hits} misses: {misses}")
     return 0
 
 def build_parser():
@@ -230,6 +269,14 @@ def build_parser():
         help='value to use if the key is missing (default: 0)'
     )
 
+    volume_parser = subparsers.add_parser('volume', help='Print the total size of the cache on disk')
+
+    count_parser = subparsers.add_parser('count', help='Print the number of items in the cache')
+
+    keys_parser = subparsers.add_parser('keys', help='Print all the keys in the cache')
+
+    stats_parser = subparsers.add_parser('stats', help='Show cache hit/miss statistics')
+
     return parser, subparsers
 
 def main(argv=None):
@@ -256,6 +303,10 @@ def main(argv=None):
         'pop' : cmd_pop,
         'incr' : cmd_incr,
         'decr' : cmd_decr,
+        'volume' : cmd_volume,
+        'count' : cmd_count,
+        'keys' : cmd_keys,
+        'stats' : cmd_stats,
     }
 
     handler = commands[args.command]

@@ -9,7 +9,11 @@ from diskcache.cli import (
     cmd_touch,
     cmd_pop,
     cmd_incr,
-    cmd_decr
+    cmd_decr,
+    cmd_volume,
+    cmd_count,
+    cmd_keys,
+    cmd_stats
 )
 from diskcache.core import Cache, Timeout
 
@@ -229,4 +233,60 @@ def test_decr_missing_key_uses_default(cache, capsys):
 
     assert res == 0
     assert "9" in captured.out
+
+def test_volume_prints_size_in_bytes_kb_and_mb(cache, capsys):
+    res = cmd_volume(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "bytes" in captured.out
+    assert "KB" in captured.out
+    assert "MB" in captured.out
+
+def test_count_prints_number_of_items(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_count(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "1" in captured.out
+
+def test_keys_lists_all_keys(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_keys(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "xen" in captured.out
+
+def test_keys_returns_error_when_empty(cache, capsys):
+    res = cmd_keys(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_stats_prints_hits_and_misses(cache, capsys):
+    res = cmd_stats(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "hits" in captured.out
+    assert "misses" in captured.out
+
+def test_timeout_decorator_handles_missing_key_attribute(cache, monkeypatch, capsys):
+    """Verify handle_timeout falls back gracefully for commands (volume/count/stats) whose args have no 'key'."""
+    class NoKeyArgs:
+        pass
+
+    def fake_timeout_func():
+        raise Timeout()
+
+    monkeypatch.setattr(cache, 'volume', fake_timeout_func)
+
+    res = cmd_volume(cache, NoKeyArgs())
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert captured.out.strip() == "Error: Timeout Error occurred while checking volume"
 
