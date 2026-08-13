@@ -6,6 +6,7 @@ import os
 import sys
 import pickle
 import time
+import shlex
 
 from diskcache import __version__
 from diskcache.core import Cache, Timeout
@@ -296,6 +297,47 @@ def cmd_import(cache, args):
     print(f"{imported} item(s) imported from '{args.file}'")
     return 0
 
+def cmd_shell(cache, args):
+    """Handle the 'shell' subcommand: interactive REPL reusing all existing commands"""
+
+    parser, _ = build_parser()
+    commands = get_commands()
+
+    print("diskcache interactive shell. Type 'exit' or 'quit' to leave.")
+
+    while True:
+        try:
+            line = input('diskcache> ')
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+
+        line = line.strip()
+        if not line:
+            continue
+        if line in ('exit', 'quit'):
+            break
+
+        tokens = shlex.split(line)
+
+        try:
+            shell_args = parser.parse_args(tokens)
+        except SystemExit:
+            continue
+
+        if not shell_args.command:
+            continue
+        if shell_args.command == 'shell':
+            print("Already in the shell.")
+            continue
+
+        handler = commands[shell_args.command]
+        handler(cache, shell_args)
+
+    return 0
+
+
+
 def build_parser():
     """Build the top level parser and its subparser.
     """
@@ -458,6 +500,8 @@ def build_parser():
         help='skip confirmation prompt'
     )
 
+    shell_parser = subparsers.add_parser('shell', help='Start an interactive shell for running commands')
+
     return parser, subparsers
 
 def main(argv=None):
@@ -475,7 +519,13 @@ def main(argv=None):
 
     cache = Cache(directory)
     # commands dispatch
-    commands = {
+    commands = get_commands()
+
+    handler = commands[args.command]
+    return handler(cache, args)
+
+def get_commands():
+    return {
         'get' : cmd_get,
         'set' : cmd_set,
         'add' : cmd_add,
@@ -495,10 +545,8 @@ def main(argv=None):
         'check' : cmd_check,
         'export' : cmd_export,
         'import' : cmd_import,
+        'shell' : cmd_shell,
     }
-
-    handler = commands[args.command]
-    return handler(cache, args)
 
 if __name__ == '__main__':
     sys.exit(main())

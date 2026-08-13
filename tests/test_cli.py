@@ -22,7 +22,8 @@ from diskcache.cli import (
     cmd_evict,
     cmd_check,
     cmd_export,
-    cmd_import
+    cmd_import,
+    cmd_shell
 )
 from diskcache.core import Cache, Timeout
 
@@ -588,3 +589,45 @@ def test_import_reports_partial_count_on_timeout(cache, tmp_path, monkeypatch, c
 
     assert res == 1
     assert "1" in captured.out
+
+def test_shell_processes_commands_and_exits(cache, monkeypatch, capsys):
+    responses = iter(['set foo bar', 'get foo', 'exit'])
+    monkeypatch.setattr('builtins.input', lambda _: next(responses))
+
+    res = cmd_shell(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "bar" in captured.out
+    assert cache.get('foo') == 'bar'
+
+def test_shell_survives_invalid_command(cache, monkeypatch, capsys):
+    responses = iter(['bogus-command', 'get foo', 'exit'])
+    monkeypatch.setattr('builtins.input', lambda _: next(responses))
+    cache.set('foo', 'bar')
+
+    res = cmd_shell(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "bar" in captured.out
+
+def test_shell_exits_on_eof(cache, monkeypatch, capsys):
+    def raise_eof(_):
+        raise EOFError()
+
+    monkeypatch.setattr('builtins.input', raise_eof)
+
+    res = cmd_shell(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+
+def test_shell_skips_empty_input(cache, monkeypatch, capsys):
+    responses = iter(['', 'exit'])
+    monkeypatch.setattr('builtins.input', lambda _: next(responses))
+
+    res = cmd_shell(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
