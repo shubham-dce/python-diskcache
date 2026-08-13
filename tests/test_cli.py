@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from diskcache.cli import (
     resolve_directory,
@@ -13,7 +15,12 @@ from diskcache.cli import (
     cmd_volume,
     cmd_count,
     cmd_keys,
-    cmd_stats
+    cmd_stats,
+    cmd_clear,
+    cmd_expire,
+    cmd_cull,
+    cmd_evict,
+    cmd_check
 )
 from diskcache.core import Cache, Timeout
 
@@ -289,4 +296,91 @@ def test_timeout_decorator_handles_missing_key_attribute(cache, monkeypatch, cap
 
     assert res == 1
     assert captured.out.strip() == "Error: Timeout Error occurred while checking volume"
+
+def test_clear_removes_all_items(cache, capsys):
+    cache.set("xen", 5)
+    cache.set("cola", 10)
+    res = cmd_clear(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "2 items cleared" in captured.out
+    assert len(cache) == 0
+
+def test_expire_removes_expired_items(cache, capsys, monkeypatch):
+    # fake "now" to be in the past while storing so a tiny positive expire is
+    # already elapsed by the time cmd_expire runs with the real clock - avoids sleeping the test thread
+    past = time.time() - 100
+    monkeypatch.setattr(time, 'time', lambda: past)
+    cache.set("xen", 5, expire=0.01)
+    monkeypatch.undo()
+
+    res = cmd_expire(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "1 expired items removed" in captured.out
+
+def test_cull_removes_nothing_when_under_size_limit(cache, capsys):
+    res = cmd_cull(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "0 items culled" in captured.out
+
+def test_cull_removes_items_when_over_size_limit(cache, capsys):
+    cache.set("xen", 5)
+    cache.size_limit = 1  # volume() > size_limit so cull() has something to remove
+    res = cmd_cull(cache, FakeExtraArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "1 items culled" in captured.out
+    assert len(cache) == 0
+
+def test_evict_removes_items_with_matching_tag(cache, capsys):
+    cache.set("xen", 5, tag="fruit")
+    cache.set("cola", 10, tag="drink")
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "1 items evicted" in captured.out
+    assert len(cache) == 1
+
+def test_evict_timeout_returns_error_with_partial_count(cache, monkeypatch, capsys):
+    def fake_evict_that_times_out(tag):
+        raise Timeout(3)  # Timeout's first arg carries the count evicted before it occurred
+
+    monkeypatch.setattr(cache, 'evict', fake_evict_that_times_out)
+
+    res = cmd_evict(cache, FakeExtraArgs(tag="fruit"))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Timeout occurred after evicting 3 item(s)" in captured.out
+    assert "fruit" in captured.out
+
+class FakeCheckArgs:
+    """Fake class for mirroring arguments for the check command"""
+    def __init__(self, fix=False):
+        self.fix = fix
+
+def test_check_reports_no_warnings(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_check(cache, FakeCheckArgs())
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "No warnings found" in captured.out
+
+def test_check_reports_warnings(cache, monkeypatch, capsys):
+    monkeypatch.setattr(cache, 'check', lambda fix=False: ["warning: bad row"])
+
+    res = cmd_check(cache, FakeCheckArgs())
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "1 warnings found" in captured.out
+    assert "warning: bad row" in captured.out
 
