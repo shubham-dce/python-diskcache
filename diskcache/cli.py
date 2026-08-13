@@ -1,6 +1,7 @@
 """Command line interface to disk cache."""
 
 import argparse
+import fnmatch
 import functools
 import os
 import sys
@@ -139,11 +140,30 @@ def cmd_count(cache, args):
     print(count)
     return 0
 
-# no handle_timeout needed
+@handle_timeout('listing keys') # cache.get() is involved, now and hence timeout handling is needed
 def cmd_keys(cache, args):
-    """Handle the 'keys' subcommand: list all the keys in the cache"""
+    """Handle the 'keys' subcommand: list all the keys in the cache, optionally
+    filtered by --tag, --pattern, and/or --expired-only (combined with AND)."""
+    needs_metadata = args.tag is not None or args.expired_only
     not_found = True
+
     for key in cache.iterkeys():
+        if args.pattern is not None and not fnmatch.fnmatch(str(key), args.pattern):
+            continue
+
+        if needs_metadata:
+            # get() just won't find an already-expired key, even though iterkeys()
+            # still lists it. That miss is our "expired" signal - and it also
+            # means we can't get the tag back, so --tag never matches an expired key.
+            value, _, tag = cache.get(key, default=_MISSING, expire_time=True, tag=True)
+            is_expired = value is _MISSING
+
+            if args.expired_only and not is_expired:
+                continue
+
+            if args.tag is not None and (is_expired or tag != args.tag):
+                continue
+
         not_found = False
         print(key)
 
@@ -455,6 +475,21 @@ def build_parser():
     count_parser = subparsers.add_parser('count', help='Print the number of items in the cache')
 
     keys_parser = subparsers.add_parser('keys', help='Print all the keys in the cache')
+    keys_parser.add_argument(
+        '--tag',
+        default=None,
+        help='only show keys with this tag'
+    )
+    keys_parser.add_argument(
+        '--pattern',
+        default=None,
+        help='only show keys matching this glob pattern (e.g. "user:*")'
+    )
+    keys_parser.add_argument(
+        '--expired-only',
+        action='store_true',
+        help='only show keys that have already expired'
+    )
 
     stats_parser = subparsers.add_parser('stats', help='Show cache hit/miss statistics')
 

@@ -129,8 +129,14 @@ def test_delete_missing_key_throws_error(cache, capsys):
     assert "not found" in captured.out
 
 class FakeExtraArgs:
-    """Fake class for mirroring arguments for the touch, pop, incr, and decr commands"""
-    def __init__(self, key=None, expire=None, expire_time=False, tag=False, delta=1, default=0, yes=False):
+    """Fake class for mirroring arguments for the touch, pop, incr, decr, and keys commands.
+
+    tag defaults to None, not False, to match how argparse actually
+    leaves it when --tag isn't passed. cmd_keys checks `tag is not None`,
+    so it needs a real None here. pop/evict only check truthiness, and
+    None/False work the same for them either way.
+    """
+    def __init__(self, key=None, expire=None, expire_time=False, tag=None, delta=1, default=0, yes=False, pattern=None, expired_only=False):
         self.key = key
         self.expire = expire
         self.expire_time = expire_time
@@ -138,6 +144,8 @@ class FakeExtraArgs:
         self.delta = delta
         self.default = default
         self.yes = yes
+        self.pattern = pattern
+        self.expired_only = expired_only
 
 def test_touch_updates_the_expire_time(cache, capsys):
     cache.set("xen", 10, 90)
@@ -276,6 +284,132 @@ def test_keys_returns_error_when_empty(cache, capsys):
 
     assert res == 1
     assert "No keys found" in captured.out
+
+def test_keys_filters_by_tag_matches(cache, capsys):
+    cache.set("xen", 5, tag="fruit")
+    cache.set("cola", 10, tag="drink")
+    res = cmd_keys(cache, FakeExtraArgs(tag="fruit"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "xen" in captured.out
+    assert "cola" not in captured.out
+
+def test_keys_filters_by_tag_no_matches(cache, capsys):
+    cache.set("xen", 5, tag="fruit")
+    res = cmd_keys(cache, FakeExtraArgs(tag="drink"))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_keys_filters_by_pattern_matches_some(cache, capsys):
+    cache.set("user:1", "a")
+    cache.set("user:2", "b")
+    cache.set("order:1", "c")
+    res = cmd_keys(cache, FakeExtraArgs(pattern="user:*"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "user:1" in captured.out
+    assert "user:2" in captured.out
+    assert "order:1" not in captured.out
+
+def test_keys_filters_by_pattern_no_matches(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_keys(cache, FakeExtraArgs(pattern="nomatch*"))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_keys_filters_by_expired_only_matches(cache, capsys, monkeypatch):
+    cache.cull_limit = 0  # to prevent removal of already expired keys by the time set runs
+    past = time.time() - 100
+    monkeypatch.setattr(time, 'time', lambda: past)
+    cache.set("xen", 5, expire=0.01)
+    monkeypatch.undo()
+
+    cache.set("cola", 10) 
+
+    res = cmd_keys(cache, FakeExtraArgs(expired_only=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "xen" in captured.out
+    assert "cola" not in captured.out
+
+def test_keys_filters_by_expired_only_no_matches(cache, capsys):
+    cache.set("xen", 5) 
+    res = cmd_keys(cache, FakeExtraArgs(expired_only=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_keys_combines_tag_and_pattern_with_and(cache, capsys):
+    cache.set("user:1", "a", tag="fruit")  
+    cache.set("user:2", "b", tag="drink")   
+    cache.set("order:1", "c", tag="fruit")  
+    res = cmd_keys(cache, FakeExtraArgs(tag="fruit", pattern="user:*"))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "user:1" in captured.out
+    assert "user:2" not in captured.out
+    assert "order:1" not in captured.out
+
+def test_keys_combines_pattern_and_expired_only_with_and(cache, capsys, monkeypatch):
+    cache.cull_limit = 0  # to prevent removal of already expired keys by the time set runs
+    past = time.time() - 100
+    monkeypatch.setattr(time, 'time', lambda: past)
+    cache.set("user:1", "a", expire=0.01)  
+    cache.set("order:1", "b", expire=0.01)  
+    monkeypatch.undo()
+
+    cache.set("user:2", "c")  
+
+    res = cmd_keys(cache, FakeExtraArgs(pattern="user:*", expired_only=True))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    assert "user:1" in captured.out
+    assert "user:2" not in captured.out
+    assert "order:1" not in captured.out
+
+def test_keys_tag_and_expired_only_can_never_both_match(cache, capsys, monkeypatch):
+    past = time.time() - 100
+    monkeypatch.setattr(time, 'time', lambda: past)
+    cache.set("xen", 5, expire=0.01, tag="fruit")
+    monkeypatch.undo()
+
+    res = cmd_keys(cache, FakeExtraArgs(tag="fruit", expired_only=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_keys_filters_return_not_found_on_empty_cache(cache, capsys):
+    res = cmd_keys(cache, FakeExtraArgs(tag="fruit", pattern="*", expired_only=True))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "No keys found" in captured.out
+
+def test_keys_timeout_returns_error_when_filtering(cache, monkeypatch, capsys):
+    cache.set("xen", 5, tag="fruit")
+
+    def fake_get_that_times_out(key, default=None, expire_time=True, tag=True):
+        raise Timeout()
+
+    monkeypatch.setattr(cache, 'get', fake_get_that_times_out)
+
+    res = cmd_keys(cache, FakeExtraArgs(tag="fruit"))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    assert "Timeout Error" in captured.out
+    assert "listing keys" in captured.out
 
 def test_stats_prints_hits_and_misses(cache, capsys):
     res = cmd_stats(cache, FakeExtraArgs())
