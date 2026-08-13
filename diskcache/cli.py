@@ -157,6 +157,52 @@ def cmd_stats(cache, args):
     print(f"hits: {hits} misses: {misses}")
     return 0
 
+@handle_timeout('clearing')
+def cmd_clear(cache, args):
+    """Handle the 'clear' subcommand: clears the entire cache and returns the number of items removed."""
+    cleared = cache.clear()
+    print(f"{cleared} items cleared from the cache.")
+    return 0
+
+@handle_timeout('expiring')
+def cmd_expire(cache, args):
+    """Handle the 'expire' subcommand: removes expired items and returns the number of items removed."""
+    expired = cache.expire()
+    print(f"{expired} expired items removed from the cache.")
+    return 0
+
+@handle_timeout('culling')
+def cmd_cull(cache, args):
+    """Handle the 'cull' subcommand: culls items until volume is under the size limit and returns the number of items removed."""
+    culled = cache.cull()
+    print(f"{culled} items culled from the cache.")
+    return 0
+
+# explicit Timeout handling needed due to different shape
+def cmd_evict(cache, args):
+    "Handle the 'evict' subcommand: removes and returns the number of items removed with a specific tag from cache."
+    try:
+        evicted = cache.evict(args.tag)
+    except Timeout as e:
+        print(f"Error: Timeout occurred after evicting {e.args[0]} item(s) with tag '{args.tag}'")
+        return 1
+
+    print(f"{evicted} items evicted with tag {args.tag}")
+    return 0
+
+@handle_timeout('checking')
+def cmd_check(cache, args):
+    """Handle the 'check' subcommand: verify database and filesystem consistency."""
+    checked = cache.check(fix=args.fix)
+    if(len(checked) == 0):
+        print("No warnings found. Database and filesystem are consistent.")
+        return 0
+    else:
+        print(f"{len(checked)} warnings found.\n")
+        for warning in checked:
+            print(warning)
+        return 1
+
 def build_parser():
     """Build the top level parser and its subparser.
     """
@@ -277,6 +323,22 @@ def build_parser():
 
     stats_parser = subparsers.add_parser('stats', help='Show cache hit/miss statistics')
 
+    expire_parser = subparsers.add_parser('expire', help='Remove expired items from the cache')
+
+    cull_parser = subparsers.add_parser('cull', help='Cull items from the cache until volume is under the size limit')
+
+    clear_parser = subparsers.add_parser('clear', help='Remove all items from the cache')
+
+    evict_parser = subparsers.add_parser('evict', help='Remove items with a matching tag from the cache')
+    evict_parser.add_argument('tag', help='the tag identifying items to evict')
+
+    check_parser = subparsers.add_parser('check', help='Verify database and filesystem consistency')
+    check_parser.add_argument(
+        '--fix',
+        action='store_true',
+        help='fix the inconsistencies found during checking'
+    )
+
     return parser, subparsers
 
 def main(argv=None):
@@ -307,6 +369,11 @@ def main(argv=None):
         'count' : cmd_count,
         'keys' : cmd_keys,
         'stats' : cmd_stats,
+        'expire' : cmd_expire,
+        'cull' : cmd_cull,
+        'clear' : cmd_clear,
+        'evict' : cmd_evict,
+        'check' : cmd_check,
     }
 
     handler = commands[args.command]
