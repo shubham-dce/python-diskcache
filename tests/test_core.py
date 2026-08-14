@@ -1424,3 +1424,27 @@ def test_memoize_iter(cache):
     assert len(cache) == 3
     for key in cache:
         assert cache[key] == 6
+
+def test_sample_method_return_n_candidates(cache):
+    for i in range(5):
+        cache[i] = i
+
+    assert len(cache) == 5
+
+    candidates = cache._sample(3)
+    assert len(candidates) == 3
+
+def test_sample_method_returns_empty_when_cache_is_empty(cache):
+    assert len(cache) == 0
+
+    candidates = cache._sample(5)
+    assert len(candidates) == 0
+
+def test_sample_method_returns_all_items_when_n_is_more_than_cache_items(cache):
+    for i in range(5):
+        cache[i] = i
+
+    assert len(cache) == 5
+
+    candidates = cache._sample(10)
+    assert len(candidates) == 5

@@ -18,7 +18,7 @@ import threading
 import time
 import warnings
 import zlib
-
+import random
 
 def full_name(func):
     """Return full name of `func` by adding the module and function name."""
@@ -2461,3 +2461,46 @@ class Cache:
 
         setattr(self, key, value)
         return value
+
+    def _sample(self, n):
+        """Return upto 'n' randomly sampled rows from the Cache table."""
+        # Sampling is done via random rowid jumps, it does not use ORDER BY RANDOM() so that cost stays roughly constant.
+
+        sql = self._sql
+
+        min_rowid, max_rowid = sql(
+            'SELECT MIN(rowid), MAX(rowid) FROM Cache'
+        ).fetchone()
+
+        if min_rowid is None:
+            # Cache table is empty
+            return []
+
+        seen = set()
+        candidates = []
+        max_attempts = n * 10
+        attempts = 0
+
+        while len(candidates) < n and attempts < max_attempts:
+            attempts += 1
+            r = random.randint(min_rowid, max_rowid)
+
+            row = sql(
+                'SELECT rowid, access_count, size, filename FROM Cache'
+                ' WHERE rowid >= ? ORDER BY rowid LIMIT 1',
+                (r,)
+            ).fetchone()
+
+            if row is None:
+                # row could be deleted b/w the rowid lookup and this lookup
+                continue
+
+            rowid = row[0]
+
+            if rowid in seen:
+                continue
+
+            seen.add(rowid)
+            candidates.append(row)
+
+        return candidates
