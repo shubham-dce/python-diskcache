@@ -564,6 +564,25 @@ def test_least_frequently_used(cache):
 
     assert len(cache.check()) == 0
 
+def test_size_aware_lfu(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+    cache.reset('size_limit', int(10.1e6)) # 10,100,000 bytes ~ 10.1MB
+    cache.reset('cull_limit', 5)    # won't affect, as cull effect is None in size-aware-lfu
+
+    million = b'x' * int(1e6) # "xxxx...upto million times" in bytes
+    for value in range(10):
+        cache[value] = million
+
+    assert len(cache) == 10
+
+    cache[10] = million # pushing over the size limit
+    assert len(cache) == 11 # should not remove anything yet
+    assert cache.volume() > cache.size_limit
+
+    for value in range(11):
+        assert cache[value] == million
+    
+    assert len(cache.check()) == 0
 
 def test_check(cache):
     blob = b'a' * 2**20
