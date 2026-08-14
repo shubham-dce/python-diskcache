@@ -97,6 +97,14 @@ EVICTION_POLICY = {
         'get': 'access_count = access_count + 1',
         'cull': 'SELECT {fields} FROM Cache ORDER BY access_count LIMIT ?',
     },
+    'size-aware-lfu' : {
+        'init' : (
+            'CREATE INDEX IF NOT EXISTS Cache_access_count ON'
+            ' Cache (access_count)'
+        ),
+        'get': 'access_count = access_count + 1',
+        'cull': None,
+    }
 }
 
 
