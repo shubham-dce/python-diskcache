@@ -1,6 +1,7 @@
 import time
 import pickle
 import pytest
+import json
 from diskcache.cli import (
     resolve_directory,
     main,
@@ -136,7 +137,7 @@ class FakeExtraArgs:
     so it needs a real None here. pop/evict only check truthiness, and
     None/False work the same for them either way.
     """
-    def __init__(self, key=None, expire=None, expire_time=False, tag=None, delta=1, default=0, yes=False, pattern=None, expired_only=False):
+    def __init__(self, key=None, expire=None, expire_time=False, tag=None, delta=1, default=0, yes=False, pattern=None, expired_only=False, output_format=None):
         self.key = key
         self.expire = expire
         self.expire_time = expire_time
@@ -146,6 +147,7 @@ class FakeExtraArgs:
         self.yes = yes
         self.pattern = pattern
         self.expired_only = expired_only
+        self.format = output_format
 
 def test_touch_updates_the_expire_time(cache, capsys):
     cache.set("xen", 10, 90)
@@ -527,9 +529,10 @@ def test_evict_prompts_and_aborts_on_no(cache, monkeypatch, capsys):
 
 class FakeCheckArgs:
     """Fake class for mirroring arguments for the check command"""
-    def __init__(self, fix=False, yes=False):
+    def __init__(self, fix=False, yes=False, output_format=None):
         self.fix = fix
         self.yes = yes
+        self.format = output_format
 
 def test_check_reports_no_warnings(cache, capsys):
     cache.set("xen", 5)
@@ -765,3 +768,49 @@ def test_shell_skips_empty_input(cache, monkeypatch, capsys):
     captured = capsys.readouterr()
 
     assert res == 0
+
+def test_keys_json_format_returns_matched_keys(cache, capsys):
+    cache.set("xen", 5)
+    cache.set("cola", 10)
+
+    res = cmd_keys(cache, FakeExtraArgs(output_format='json'))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    result = json.loads(captured.out)
+    assert sorted(result) == ["cola", "xen"]
+
+def test_keys_json_format_returns_empty_array_when_no_matches(cache, capsys):
+    res = cmd_keys(cache, FakeExtraArgs(output_format='json'))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    result = json.loads(captured.out)
+    assert result == []
+
+def test_stats_json_format_returns_hits_and_misses(cache, capsys):
+    res = cmd_stats(cache, FakeExtraArgs(output_format='json'))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    result = json.loads(captured.out)
+    assert result == {"hits": 0, "misses": 0}
+
+def test_check_json_format_reports_no_warnings(cache, capsys):
+    cache.set("xen", 5)
+    res = cmd_check(cache, FakeCheckArgs(output_format='json'))
+    captured = capsys.readouterr()
+
+    assert res == 0
+    result = json.loads(captured.out)
+    assert result == {"consistent": True, "warnings": []}
+
+def test_check_json_format_reports_warnings(cache, monkeypatch, capsys):
+    monkeypatch.setattr(cache, 'check', lambda fix=False: ["warning: bad row"])
+
+    res = cmd_check(cache, FakeCheckArgs(output_format='json'))
+    captured = capsys.readouterr()
+
+    assert res == 1
+    result = json.loads(captured.out)
+    assert result == {"consistent": False, "warnings": ["warning: bad row"]}
