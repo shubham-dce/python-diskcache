@@ -2504,3 +2504,24 @@ class Cache:
             candidates.append(row)
 
         return candidates
+
+    def _scoring(self, candidates):
+        if len(candidates) == 0:
+            return None
+        return min(candidates, key=lambda x: (x[1]/max(x[2], 1)))
+
+    def _evict_worst(self, candidates):
+        worst = self._scoring(candidates)
+
+        if worst is None:
+            return False
+
+        rowid, _, _, filename = worst
+
+        with self._transact() as (sql, cleanup): # deliberately not passing 'retry' here as the transaction can stuck without timeout (no timeout in _transact) if retry=True and another writer holds the lock. 
+            sql('DELETE FROM Cache WHERE rowid = ?', (rowid,))
+            cleanup(filename)
+
+        return True
+        
+        

@@ -1448,3 +1448,69 @@ def test_sample_method_returns_all_items_when_n_is_more_than_cache_items(cache):
 
     candidates = cache._sample(10)
     assert len(candidates) == 5
+
+def test_scoring_returns_the_worst_candidate(cache):
+    candidates = [
+        (1, 15, 3, 'file1'),
+        (2, 19, 6, 'file2'),
+        (3, 3, 5.5, None),
+        (4, 11, 24, 'file4'), # worst
+        (5, 1, 1, 'file5'),
+    ]
+
+    res = cache._scoring(candidates)
+
+    assert res == (4, 11, 24, 'file4')
+
+def test_scoring_returns_None_when_recieves_empty_list(cache):
+    candidates = []
+    res = cache._scoring(candidates)
+
+    assert res == None
+
+def test_scoring_handles_zero_size_without_crashing(cache):
+    candidates = [
+        (1, 20, 0, None),
+        (2, 0, int(1e6), 'file2'),
+    ]
+
+    worst = cache._scoring(candidates)
+    assert worst[0] == 2
+
+
+def test_evict_worst_evicts_the_real_worst_candidate(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+
+    for i in range(5):
+        cache[i] = f"small-{i}"
+    cache['big'] = b'x' * int(1e6) # large, never read, worst score
+
+    for key in range(5):
+        for _ in range(10):
+            cache[key]
+
+    candidates = cache._sample(6)
+    removed = cache._evict_worst(candidates)
+
+    assert removed is True
+    assert len(cache) == 5
+    assert 'big' not in cache
+    for key in range(5):
+        assert cache[key] == f"small-{key}"
+    assert len(cache.check()) == 0
+
+def test_evict_worst_returns_false_on_empty_candidates(cache):
+    candidates = []
+    assert cache._evict_worst(candidates) is False
+
+def test_evict_worst_no_orphaned_file_after_eviction(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+
+    cache['big'] = b'x' * int(1e6)
+    cache['small'] = 'kept'
+    cache['small']  # read, so not worst
+
+    candidates = cache._sample(2)
+    cache._evict_worst(candidates)
+
+    assert len(cache.check()) == 0
