@@ -8,6 +8,7 @@ import sys
 import pickle
 import time
 import shlex
+import json
 
 from diskcache import __version__
 from diskcache.core import Cache, Timeout
@@ -146,6 +147,9 @@ def cmd_keys(cache, args):
     filtered by --tag, --pattern, and/or --expired-only (combined with AND)."""
     needs_metadata = args.tag is not None or args.expired_only
     not_found = True
+    format_json = args.format == 'json'
+    if format_json:
+        matched_keys = []
 
     for key in cache.iterkeys():
         if args.pattern is not None and not fnmatch.fnmatch(str(key), args.pattern):
@@ -164,10 +168,20 @@ def cmd_keys(cache, args):
             if args.tag is not None and (is_expired or tag != args.tag):
                 continue
 
+        if format_json:
+            matched_keys.append(key)
+
         not_found = False
-        print(key)
+        if not format_json:
+            print(key)
+
+    if format_json and not not_found:
+        format_output(matched_keys, 'json')
 
     if not_found:
+        if format_json:
+            format_output([], 'json')
+            return 1
         print("No keys found")
         return 1
 
@@ -177,6 +191,9 @@ def cmd_keys(cache, args):
 def cmd_stats(cache, args):
     """Handle the 'stats' subcommand: show cache hit/miss statistics."""
     hits, misses = cache.stats()
+    if args.format == 'json':
+        format_output({"hits": hits, "misses": misses}, 'json')
+        return 0
     print(f"hits: {hits} misses: {misses}")
     return 0
 
@@ -242,12 +259,18 @@ def cmd_check(cache, args):
             print("Operation Aborted!")
             return 1
     
-    checked = cache.check(fix=args.fix)
+    checked = cache.check(fix=args.fix) # returns a list of warnings, if any.
 
     if(len(checked) == 0):
+        if args.format == 'json':
+            format_output({"consistent": True, "warnings": []}, 'json')
+            return 0
         print("No warnings found. Database and filesystem are consistent.")
         return 0
     else:
+        if args.format == 'json':
+            format_output({"consistent": False, "warnings": checked}, 'json')
+            return 1
         print(f"{len(checked)} warnings found.\n")
         for warning in checked:
             print(warning)
@@ -356,7 +379,12 @@ def cmd_shell(cache, args):
 
     return 0
 
-
+def format_output(data, output_format):
+    """Render output as json when requested."""
+    if output_format == 'json':
+        print(json.dumps(data, indent=2))
+        return True
+    return False
 
 def build_parser():
     """Build the top level parser and its subparser.
@@ -490,8 +518,20 @@ def build_parser():
         action='store_true',
         help='only show keys that have already expired'
     )
+    keys_parser.add_argument(
+        '--format',
+        choices=['plain', 'json'],
+        default='plain',
+        help='output format (default: plain)'
+    )
 
     stats_parser = subparsers.add_parser('stats', help='Show cache hit/miss statistics')
+    stats_parser.add_argument(
+        '--format',
+        choices=['plain', 'json'],
+        default='plain',
+        help='output format (default: plain)',
+    )
 
     expire_parser = subparsers.add_parser('expire', help='Remove expired items from the cache')
 
@@ -522,6 +562,12 @@ def build_parser():
         '-y', '--yes',
         action='store_true',
         help='skip confirmation prompt'
+    )
+    check_parser.add_argument(
+        '--format',
+        choices=['plain', 'json'],
+        default='plain',
+        help='output format (default: plain)',
     )
 
     export_parser = subparsers.add_parser('export', help='Export the cache data to a portable file')
