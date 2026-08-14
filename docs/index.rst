@@ -4,6 +4,7 @@
    :hidden:
 
    tutorial
+   usage
    cache-benchmarks
    djangocache-benchmarks
    case-study-web-crawler
