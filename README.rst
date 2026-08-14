@@ -131,6 +131,19 @@ prevention, cross-process locking, and cross-process throttling are available::
 Python's docstrings are a quick way to get started but not intended as a
 replacement for the `DiskCache Tutorial`_ and `DiskCache API Reference`_.
 
+Installing `DiskCache`_ also installs a ``diskcache`` command line tool for
+inspecting and managing a cache directory without writing any Python::
+
+  $ diskcache set greeting hello
+  $ diskcache get greeting
+  hello
+  $ diskcache keys
+  greeting
+
+See the `DiskCache CLI Usage`_ guide for the full command reference,
+including filtering keys, backing up a cache with export/import, and the
+interactive shell.
+
 .. _`Cache`: http://www.grantjenks.com/docs/diskcache/tutorial.html#cache
 .. _`FanoutCache`: http://www.grantjenks.com/docs/diskcache/tutorial.html#fanoutcache
 .. _`DjangoCache`: http://www.grantjenks.com/docs/diskcache/tutorial.html#djangocache
@@ -138,6 +151,7 @@ replacement for the `DiskCache Tutorial`_ and `DiskCache API Reference`_.
 .. _`Deque`: http://www.grantjenks.com/docs/diskcache/tutorial.html#deque
 .. _`Index`: http://www.grantjenks.com/docs/diskcache/tutorial.html#index
 .. _`recipes`: http://www.grantjenks.com/docs/diskcache/tutorial.html#recipes
+.. _`DiskCache CLI Usage`: http://www.grantjenks.com/docs/diskcache/usage.html
 
 User Guide
 ----------
@@ -146,6 +160,7 @@ For those wanting more details, this part of the documentation describes
 tutorial, benchmarks, API, and development.
 
 * `DiskCache Tutorial`_
+* `DiskCache CLI Usage`_
 * `DiskCache Cache Benchmarks`_
 * `DiskCache DjangoCache Benchmarks`_
 * `Case Study: Web Crawler`_
