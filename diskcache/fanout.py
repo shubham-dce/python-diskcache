@@ -11,6 +11,7 @@ import time
 
 from .core import DEFAULT_SETTINGS, ENOVAL, Cache, Disk, Timeout
 from .persistent import Deque, Index
+from .rebalance import RebalanceState
 
 
 class FanoutCache:
@@ -35,21 +36,25 @@ class FanoutCache:
         directory = op.expandvars(directory)
 
         default_size_limit = DEFAULT_SETTINGS['size_limit']
-        size_limit = settings.pop('size_limit', default_size_limit) / shards
+        # keep the *total* size limit around, individual shards divide it
+        # by whatever the real shard count turns out to be below
+        size_limit = settings.pop('size_limit', default_size_limit)
 
-        self._count = shards
         self._directory = directory
-        self._disk = disk
-        self._shards = tuple(
-            Cache(
-                directory=op.join(directory, '%03d' % num),
-                timeout=timeout,
-                disk=disk,
-                size_limit=size_limit,
-                **settings,
-            )
-            for num in range(shards)
-        )
+        self._timeout = timeout  # stashed so a later rebalance can reopen shards
+        self._disk = disk  # same reason, stashed rather than only used once
+        self._settings = settings  # everything left after popping size_limit
+        self._size_limit_total = size_limit
+
+        # Use the persisted shard layout for this cache directory.
+        self._rebalance = RebalanceState(directory)
+        self._rebalance.init_if_missing(shards)
+        state = self._rebalance.read()
+
+        self._gen = state['active_gen']  # which generation of folders is live
+        self._count = state['active_count']  # real shard count, may differ
+        # from the `shards` arg if this cache was rebalanced by someone else
+        self._shards = self._open_shards(self._gen, self._count, timeout, disk, settings)
         self._hash = self._shards[0].disk.hash
         self._caches = {}
         self._deques = {}
@@ -59,6 +64,36 @@ class FanoutCache:
     def directory(self):
         """Cache directory."""
         return self._directory
+
+    def _shard_directory(self, gen, num):
+        """Filesystem path for shard `num` of generation `gen`.
+
+        Generation 0 keeps the plain numbering diskcache has always used,
+        so caches created before rebalancing existed keep working without
+        any migration step on upgrade.
+        """
+        if gen == 0:
+            return op.join(self._directory, '%03d' % num)  # unchanged layout
+        # Keep new generations separate from the original shard layout.
+        return op.join(self._directory, 'gen%d-%03d' % (gen, num))
+
+    def _open_shards(self, gen, count, timeout, disk, settings):
+        """Build a fresh tuple of Cache objects for one generation.
+
+        Used for the live shards at startup and again by the background
+        migrator when it opens the old and new generations independently.
+        """
+        per_shard = self._size_limit_total / count  # split the total evenly
+        return tuple(
+            Cache(
+                directory=self._shard_directory(gen, num),
+                timeout=timeout,
+                disk=disk,
+                size_limit=per_shard,
+                **settings,
+            )
+            for num in range(count)
+        )
 
     def __getattr__(self, name):
         safe_names = {'timeout', 'disk'}
