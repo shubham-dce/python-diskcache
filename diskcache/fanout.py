@@ -257,8 +257,8 @@ class FanoutCache:
     def touch(self, key, expire=None, retry=False):
         """Touch `key` in cache and update `expire` time.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param float expire: seconds until the key expires
@@ -267,12 +267,17 @@ class FanoutCache:
         :return: True if key was touched
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.touch(key, expire, retry)
+            result = shard.touch(key, expire, retry)
         except Timeout:
             return False
+        if mirror is not None and result:
+            try:
+                mirror.touch(key, expire, retry)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def add(self, key, value, expire=None, read=False, tag=None, retry=False):
         """Add `key` and `value` item to cache.
@@ -285,8 +290,8 @@ class FanoutCache:
         When `read` is `True`, `value` should be a file-like object opened
         for reading in binary mode.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param value: value for item
@@ -298,12 +303,18 @@ class FanoutCache:
         :return: True if item was added
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.add(key, value, expire, read, tag, retry)
+            result = shard.add(key, value, expire, read, tag, retry)
         except Timeout:
             return False
+        if mirror is not None and result and not read:
+            # Use set so the target matches the value accepted by the source.
+            try:
+                mirror.set(key, value, expire, read, tag, retry)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def incr(self, key, delta=1, default=0, retry=False):
         """Increment value by delta for item with key.
@@ -318,8 +329,8 @@ class FanoutCache:
         machines with 64-bit pointer widths will support 64-bit signed
         integers.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param int delta: amount to increment (default 1)
@@ -329,12 +340,18 @@ class FanoutCache:
         :raises KeyError: if key is not found and default is None
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.incr(key, delta, default, retry)
+            result = shard.incr(key, delta, default, retry)
         except Timeout:
             return None
+        if mirror is not None and result is not None:
+            # Keep the target shard in sync during migration.
+            try:
+                mirror.incr(key, delta, default, retry)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def decr(self, key, delta=1, default=0, retry=False):
         """Decrement value by delta for item with key.
@@ -352,8 +369,8 @@ class FanoutCache:
         machines with 64-bit pointer widths will support 64-bit signed
         integers.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param int delta: amount to decrement (default 1)
@@ -363,12 +380,17 @@ class FanoutCache:
         :raises KeyError: if key is not found and default is None
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.decr(key, delta, default, retry)
+            result = shard.decr(key, delta, default, retry)
         except Timeout:
             return None
+        if mirror is not None and result is not None:
+            try:
+                mirror.decr(key, delta, default, retry)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def get(
         self,
@@ -395,8 +417,7 @@ class FanoutCache:
         :return: value for item if key is found else default
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, _ = self._route(key)  # don't need the mirror for a read
         try:
             return shard.get(key, default, read, expire_time, tag, retry)
         except (Timeout, sqlite3.OperationalError):
@@ -412,8 +433,7 @@ class FanoutCache:
         :raises KeyError: if key is not found
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, _ = self._route(key)
         return shard[key]
 
     def read(self, key):
@@ -436,8 +456,7 @@ class FanoutCache:
         :return: True if key is found
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, _ = self._route(key)
         return key in shard
 
     def pop(
@@ -449,8 +468,8 @@ class FanoutCache:
 
         Operation is atomic. Concurrent operations will be serialized.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param default: return value if key is missing (default None)
@@ -461,32 +480,43 @@ class FanoutCache:
         :return: value for item if key is found else default
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.pop(key, default, expire_time, tag, retry)
+            result = shard.pop(key, default, expire_time, tag, retry)
         except Timeout:
             return default
+        if mirror is not None:
+            try:
+                mirror.pop(key, default=None)  # ignore if never migrated there
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def delete(self, key, retry=False):
         """Delete corresponding item for `key` from cache.
 
         Missing keys are ignored.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param bool retry: retry if database timeout occurs (default False)
         :return: True if item was deleted
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.delete(key, retry)
+            result = shard.delete(key, retry)
         except Timeout:
             return False
+        if mirror is not None:
+            # Remove it from the target if it has already been copied.
+            try:
+                mirror.delete(key, retry)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
+        return result
 
     def __delitem__(self, key):
         """Delete corresponding item for `key` from cache.
@@ -497,9 +527,13 @@ class FanoutCache:
         :raises KeyError: if key is not found
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         del shard[key]
+        if mirror is not None:
+            try:
+                mirror.pop(key, default=None)  # ignore if never migrated there
+            except Timeout:
+                self._rebalance.mark_dirty(key)
 
     def check(self, fix=False, retry=False):
         """Check database and file system consistency.
