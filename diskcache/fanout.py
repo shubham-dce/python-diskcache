@@ -12,7 +12,7 @@ import time
 
 from .core import DEFAULT_SETTINGS, ENOVAL, Cache, Disk, Timeout
 from .persistent import Deque, Index
-from .rebalance import RebalanceState
+from .rebalance import RebalanceState, ShardMigrator
 
 
 class FanoutCache:
@@ -66,6 +66,7 @@ class FanoutCache:
         self._route_interval = 0.5  # seconds between rebalance.db checks
         # Prevent concurrent refreshes from changing shard handles at once.
         self._route_lock = threading.Lock()
+        self.migrator = None
 
     @property
     def directory(self):
@@ -664,11 +665,74 @@ class FanoutCache:
 
     def close(self):
         """Close database connection."""
+        if self.migrator is not None and self.migrator.is_alive():
+            # Stop the migrator and wait for it to finish its current page.
+            self.migrator.stop()
+            self.migrator.join()
         for shard in self._shards:
             shard.close()
+        if self._target is not None:
+            for shard in self._target[2]:
+                shard.close()
         self._caches.clear()
         self._deques.clear()
         self._indexes.clear()
+        self._rebalance.close()
+
+    def rebalance(self, shards, background=True):
+        """Migrate the cache to a new shard count.
+
+        The migration can resume after a restart. Other FanoutCache instances
+        can keep serving reads and writes while it runs.
+        """
+        if shards < 1:
+            raise ValueError('shards must be a positive integer')
+
+        state = self._rebalance.read()
+
+        if state['status'] == 'migrating':
+            # A migration is already in progress. Resume it instead of starting
+            # another one.
+            if state['target_count'] != shards:
+                raise ValueError(
+                    'a rebalance to %d shards is already in progress'
+                    % state['target_count']
+                )
+            old_gen, target_gen = state['active_gen'], state['target_gen']
+        else:
+            if state['active_count'] == shards:
+                return  # already this size, nothing to do
+            old_gen = state['active_gen']
+            target_gen = old_gen + 1
+            self._rebalance.begin(old_gen, state['active_count'], target_gen, shards)
+
+        self.migrator = ShardMigrator(
+            self, self._rebalance, old_gen, self._count, target_gen, shards
+        )
+        if background:
+            self.migrator.start()
+        else:
+            self.migrator.run()
+            # run() finished synchronously, but _shards still points to the old
+            # generation until the next refresh. Force a refresh before returning
+            # so callers see the new shard count immediately.
+            self._route_checked = 0.0
+            self._refresh_migration()
+
+    def rebalance_status(self):
+        """Return a dict describing the running rebalance, or None if idle.
+
+        :return: dict with `from_shards`, `to_shards`, `shards_started`
+
+        """
+        state = self._rebalance.read()
+        if state['status'] != 'migrating':
+            return None
+        return {
+            'from_shards': state['active_count'],
+            'to_shards': state['target_count'],
+            'shards_started': len(state['cursor']),
+        }
 
     def __enter__(self):
         return self
