@@ -423,6 +423,25 @@ attempts that timeout. The mapping interface operators: :meth:`cache[key]
 <diskcache.FanoutCache>` will never raise a :exc:`Timeout <diskcache.Timeout>`
 exception. The default `timeout` is 0.010 (10 milliseconds).
 
+Changing the shard count after a cache is already in use normally means
+starting over from an empty cache. :meth:`rebalance
+<diskcache.FanoutCache.rebalance>` avoids that by copying data to a new
+shard layout in the background while the cache stays fully readable and
+writable, including for keys the copy hasn't reached yet.
+
+    >>> cache = FanoutCache('/tmp/mycache', shards=4)
+    >>> cache.rebalance(8)  # returns immediately and copies in a thread
+    >>> cache.rebalance_status()
+    {'from_shards': 4, 'to_shards': 8, 'shards_started': 1}
+
+Progress is saved to disk as it goes, so if the process is killed midway,
+calling :meth:`rebalance <diskcache.FanoutCache.rebalance>` again with the
+same target shard count resumes from the last checkpoint instead of
+copying everything again. Other processes using the same cache directory
+keep working throughout and pick up the new shard count on their own
+once the migration finishes; only the process that calls `rebalance`
+performs the actual copy.
+
     >>> from diskcache import FanoutCache
     >>> cache = FanoutCache(shards=4, timeout=1)
 
