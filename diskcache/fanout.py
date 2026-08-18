@@ -7,6 +7,7 @@ import operator
 import os.path as op
 import sqlite3
 import tempfile
+import threading
 import time
 
 from .core import DEFAULT_SETTINGS, ENOVAL, Cache, Disk, Timeout
@@ -41,8 +42,8 @@ class FanoutCache:
         size_limit = settings.pop('size_limit', default_size_limit)
 
         self._directory = directory
-        self._timeout = timeout  # stashed so a later rebalance can reopen shards
-        self._disk = disk  # same reason, stashed rather than only used once
+        self._timeout = timeout  # needed when reopening shards during rebalance
+        self._disk = disk  # needed when reopening shards during rebalance
         self._settings = settings  # everything left after popping size_limit
         self._size_limit_total = size_limit
 
@@ -59,6 +60,12 @@ class FanoutCache:
         self._caches = {}
         self._deques = {}
         self._indexes = {}
+
+        self._target = None  # (gen, count, shards) of the migration target
+        self._route_checked = 0.0  # monotonic clock, last time we polled state
+        self._route_interval = 0.5  # seconds between rebalance.db checks
+        # Prevent concurrent refreshes from changing shard handles at once.
+        self._route_lock = threading.Lock()
 
     @property
     def directory(self):
@@ -94,6 +101,62 @@ class FanoutCache:
             )
             for num in range(count)
         )
+
+    def _refresh_migration(self):
+        """Reconcile local shard handles with rebalance.db.
+
+        Cheap to call on every operation — most calls bail out on the very
+        first line because the clock check hasn't elapsed yet.
+        """
+        now = time.monotonic()
+        if now - self._route_checked < self._route_interval:
+            return
+        # Recheck under the lock because the throttle check is not atomic.
+        with self._route_lock:
+            if now - self._route_checked < self._route_interval:
+                return
+            self._route_checked = now
+            state = self._rebalance.read()
+
+            if state['status'] == 'migrating':
+                gen, count = state['target_gen'], state['target_count']
+                if self._target is None or self._target[0] != gen:
+                    # first time we've seen this migration, open the new shards
+                    shards = self._open_shards(
+                        gen, count, self._timeout, self._disk, self._settings
+                    )
+                    self._target = (gen, count, shards)
+            elif self._target is not None:
+                # migration ended, drop the handles we were mirroring writes to
+                for shard in self._target[2]:
+                    shard.close()
+                self._target = None
+
+            moved = state['active_gen'] != self._gen or state['active_count'] != self._count
+            if moved:
+                # cutover happened, either we just finished it or someone else
+                # did, either way swap over to the new active shards
+                old_shards = self._shards
+                self._gen = state['active_gen']
+                self._count = state['active_count']
+                self._shards = self._open_shards(
+                    self._gen, self._count, self._timeout, self._disk, self._settings
+                )
+                for shard in old_shards:
+                    shard.close()
+
+    def _route(self, key):
+        """Return the active shard and migration mirror for `key`."""
+        self._refresh_migration()
+        with self._route_lock:
+            index = self._hash(key) % self._count
+            shard = self._shards[index]
+            target = self._target
+            mirror = None
+            if target is not None:
+                _, count, target_shards = target
+                mirror = target_shards[self._hash(key) % count]
+            return shard, mirror
 
     def __getattr__(self, name):
         safe_names = {'timeout', 'disk'}
@@ -140,8 +203,8 @@ class FanoutCache:
         When `read` is `True`, `value` should be a file-like object opened
         for reading in binary mode.
 
-        If database timeout occurs then fails silently unless `retry` is set to
-        `True` (default `False`).
+        If database timeout occurs then fails silently unless `retry` is set
+        to `True` (default `False`).
 
         :param key: key for item
         :param value: value for item
@@ -153,12 +216,22 @@ class FanoutCache:
         :return: True if item was set
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         try:
-            return shard.set(key, value, expire, read, tag, retry)
+            result = shard.set(key, value, expire, read, tag, retry)
         except Timeout:
             return False
+        if mirror is not None and result and not read:
+            # read=True means value was a file handle diskcache already
+            # drained above, skip mirroring it, the migrator will pick this
+            # key up later by scanning the (still authoritative) old shard
+            try:
+                mirror.set(key, value, expire, read, tag, retry)
+            except Timeout:
+                # don't just drop this — queue it so the migrator's
+                # reconciliation pass redoes it from old before cutover
+                self._rebalance.mark_dirty(key)
+        return result
 
     def __setitem__(self, key, value):
         """Set `key` and `value` item in cache.
@@ -169,9 +242,17 @@ class FanoutCache:
         :param value: value for item
 
         """
-        index = self._hash(key) % self._count
-        shard = self._shards[index]
+        shard, mirror = self._route(key)
         shard[key] = value
+        if mirror is not None:
+            # NOTE: mirror[key] = value calls Cache.__setitem__, which
+            # retries with no timeout and can hang under contention.
+            # set() with retry=False just gives up instead, same as every
+            # other mirrored write in this file.
+            try:
+                mirror.set(key, value, retry=False)
+            except Timeout:
+                self._rebalance.mark_dirty(key)
 
     def touch(self, key, expire=None, retry=False):
         """Touch `key` in cache and update `expire` time.
