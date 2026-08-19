@@ -9,6 +9,8 @@ import os.path as op
 import sqlite3
 import time
 
+from .core import Timeout
+
 LOG_DBNAME = 'xshard-txn.db'
 
 
@@ -77,3 +79,38 @@ class TransactionLog:
 
     def close(self):
         self._con.close()
+
+def shards_for_keys(fanout_cache, keys):
+    """Return shard indices for `keys` in ascending order.
+
+    Sorting the indices gives all transactions the same lock order.
+    """
+    hash_ = fanout_cache._hash
+    count = fanout_cache._count
+    indices = {hash_(key) % count for key in keys}
+    return sorted(indices)
+
+
+def begin_shard(shard, retry):
+    """Open a write transaction without committing it.
+
+    Cross-shard transactions keep several shard transactions open so they
+    can be committed in a fixed order.
+    """
+    sql = shard._sql
+    while True:
+        try:
+            sql('BEGIN IMMEDIATE')
+            return
+        except sqlite3.OperationalError:
+            if retry:
+                continue
+            raise Timeout from None
+
+
+def commit_shard(shard):
+    shard._sql('COMMIT')
+
+
+def rollback_shard(shard):
+    shard._sql('ROLLBACK')
