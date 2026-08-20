@@ -16,6 +16,7 @@ from .fanout_transaction import (
     commit_shard,
     rollback_shard,
     shards_for_keys,
+    replay_entry
 )
 
 from .core import DEFAULT_SETTINGS, ENOVAL, Cache, Disk, Timeout
@@ -63,6 +64,7 @@ class FanoutCache:
         # fanout_transaction.py for why this can't just live inside one
         # of the shards
         self._xshard_log = TransactionLog(directory)
+        self._recover_pending_cross_transactions()
         self._hash = self._shards[0].disk.hash
         self._caches = {}
         self._deques = {}
@@ -185,6 +187,39 @@ class FanoutCache:
 
             if _debug_hook:
                 _debug_hook('before_finish')
+
+            self._xshard_log.finish(xid)
+
+    def _recover_pending_cross_transactions(self):
+        """Finish any cross_transact() commit that was interrupted.
+
+        Pending log entries are replayed before the cache is returned to the
+        caller.
+        """
+        for xid, entries, applied in self._xshard_log.pending():
+            by_shard = {}
+            for position, entry in enumerate(entries):
+                if applied[position]:
+                    continue
+                by_shard.setdefault(entry['shard'], []).append(
+                    (position, entry)
+                )
+
+            # Use the same lock order as live transactions to avoid deadlocks.
+            for index in sorted(by_shard):
+                shard = self._shards[index]
+                begin_shard(shard, retry=True)
+                try:
+                    for _position, entry in by_shard[index]:
+                        replay_entry(shard, entry)
+                except BaseException:
+                    rollback_shard(shard)
+                    raise
+                else:
+                    commit_shard(shard)
+                # Mark entries only after the shard commit succeeds.
+                for position, _entry in by_shard[index]:
+                    self._xshard_log.mark_applied(xid, position)
 
             self._xshard_log.finish(xid)
 

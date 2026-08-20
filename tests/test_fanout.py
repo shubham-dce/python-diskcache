@@ -713,3 +713,21 @@ def test_cross_transact_close_closes_log(cache):
     # close() must close the log as well as the shards.
     cache.close()
     cache.close()
+
+def test_recovery_replays_pending(cache):
+    directory = cache.directory
+    entries = [
+        {'op': 'set', 'shard': 0, 'key': {'raw': 'x'}, 'raw': True,
+         'expire_time': None, 'tag': None, 'size': 0, 'mode': 1,
+         'filename': None, 'value': {'raw': 99}},
+    ]
+    # simulate a process that wrote the log and died before committing
+    xid = cache._xshard_log.begin(entries)
+    cache.close()
+
+    reopened = dc.FanoutCache(directory)
+    try:
+        assert reopened.get('x') == 99
+        assert list(reopened._xshard_log.pending()) == []
+    finally:
+        reopened.close()
