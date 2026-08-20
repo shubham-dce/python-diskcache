@@ -155,6 +155,46 @@ def _encode_delete(index, db_key, raw):
     }
 
 
+def replay_entry(shard, entry):
+    """Re-apply one journal entry to a shard during startup recovery.
+
+    Set and delete operations are safe to replay after a crash.
+    """
+    db_key = _decode_value(entry['key'])
+    raw = entry['raw']
+
+    if entry['op'] == 'delete':
+        rows = shard._sql(
+            'SELECT rowid, filename FROM Cache WHERE key = ? AND raw = ?',
+            (db_key, raw),
+        ).fetchall()
+        if rows:
+            ((rowid, filename),) = rows
+            if filename is not None:
+                shard._disk.remove(filename)
+            shard._sql('DELETE FROM Cache WHERE rowid = ?', (rowid,))
+        return
+
+    # entry['op'] == 'set'
+    columns = (
+        entry['expire_time'],
+        entry['tag'],
+        entry['size'],
+        entry['mode'],
+        entry['filename'],
+        None if entry['value'] is None else _decode_value(entry['value']),
+    )
+    rows = shard._sql(
+        'SELECT rowid FROM Cache WHERE key = ? AND raw = ?', (db_key, raw)
+    ).fetchall()
+    now = time.time()
+    if rows:
+        ((rowid,),) = rows
+        shard._row_update(rowid, now, columns)
+    else:
+        shard._row_insert(db_key, raw, now, columns)
+
+
 class CrossShardTransaction:
     """Transaction object used by FanoutCache.cross_transact().
 
