@@ -537,6 +537,21 @@ file handle in the `name` attribute. Remember to also include the
 
 .. _`Django documentation on caching`: https://docs.djangoproject.com/en/3.2/topics/cache/#the-low-level-cache-api
 
+FanoutCache also supports atomic updates across multiple shards with
+:meth:`FanoutCache.cross_transact <diskcache.FanoutCache.cross_transact>`.
+Pass the keys the transaction will use when opening the transaction. Only
+the shards containing those keys are locked::
+
+    >>> cache = FanoutCache()
+    >>> with cache.cross_transact(['from_account', 'to_account']) as xt:
+    ...     balance = xt.get('from_account')
+    ...     xt.set('from_account', balance - 100)
+    ...     xt.set('to_account', xt.get('to_account') + 100)
+
+Changes are committed across the locked shards together. If the process
+crashes during the commit, the next time the cache is opened it will
+finish the transaction.
+
 Deque
 -----
 
