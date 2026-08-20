@@ -8,6 +8,7 @@ import json
 import os.path as op
 import sqlite3
 import time
+import base64
 
 from .core import Timeout
 
@@ -114,3 +115,117 @@ def commit_shard(shard):
 
 def rollback_shard(shard):
     shard._sql('ROLLBACK')
+
+
+def _encode_value(value):
+    # sqlite3.Binary/bytes need base64 to survive a json.dumps round trip
+    if isinstance(value, (sqlite3.Binary, bytes, bytearray)):
+        return {'b64': base64.b64encode(bytes(value)).decode('ascii')}
+    return {'raw': value}
+
+
+def _decode_value(encoded):
+    if 'b64' in encoded:
+        return sqlite3.Binary(base64.b64decode(encoded['b64']))
+    return encoded['raw']
+
+
+def _encode_set(index, db_key, raw, columns):
+    expire_time, tag, size, mode, filename, db_value = columns
+    return {
+        'op': 'set',
+        'shard': index,
+        'key': _encode_value(db_key),
+        'raw': raw,
+        'expire_time': expire_time,
+        'tag': tag,
+        'size': size,
+        'mode': mode,
+        'filename': filename,
+        'value': None if db_value is None else _encode_value(db_value),
+    }
+
+
+def _encode_delete(index, db_key, raw):
+    return {
+        'op': 'delete',
+        'shard': index,
+        'key': _encode_value(db_key),
+        'raw': raw,
+    }
+
+
+class CrossShardTransaction:
+    """Transaction object used by FanoutCache.cross_transact().
+
+    The cache creates this object after locking the required shards.
+    """
+
+    def __init__(self, fanout_cache, shards_by_index):
+        self._cache = fanout_cache
+        self._shards = shards_by_index  # {shard_index: Cache}
+        self._journal = []  # redo entries, filled in as set()/delete() run
+
+    def _shard_for(self, key):
+        index = self._cache._hash(key) % self._cache._count
+        try:
+            shard = self._shards[index]
+        except KeyError:
+            raise KeyError(
+                'key %r maps to shard %d, which cross_transact() did not'
+                ' lock -- list every key you plan to touch when you open'
+                ' the transaction' % (key, index)
+            ) from None
+        return index, shard
+
+    def get(self, key, default=None):
+        """Read `key`. Sees this transaction's own uncommitted writes."""
+        _, shard = self._shard_for(key)
+        return shard.get(key, default=default)
+
+    def set(self, key, value, expire=None, tag=None):
+        """Set `key` on its shard.
+
+        Values are stored directly rather than read from a file-like object so
+        the operation can be replayed during recovery.
+        """
+        index, shard = self._shard_for(key)
+        now = time.time()
+        db_key, raw = shard._disk.put(key)
+        expire_time = None if expire is None else now + expire
+        size, mode, filename, db_value = shard._disk.store(
+            value, False, key=key
+        )
+        columns = (expire_time, tag, size, mode, filename, db_value)
+
+        # update the shard directly so the caller's transaction stays open.
+        rows = shard._sql(
+            'SELECT rowid, filename FROM Cache WHERE key = ? AND raw = ?',
+            (db_key, raw),
+        ).fetchall()
+        if rows:
+            ((rowid, old_filename),) = rows
+            if old_filename is not None:
+                shard._disk.remove(old_filename)
+            shard._row_update(rowid, now, columns)
+        else:
+            shard._row_insert(db_key, raw, now, columns)
+
+        self._journal.append(_encode_set(index, db_key, raw, columns))
+
+    def delete(self, key):
+        """Delete `key` from its shard. Returns False if it wasn't there."""
+        index, shard = self._shard_for(key)
+        db_key, raw = shard._disk.put(key)
+        rows = shard._sql(
+            'SELECT rowid, filename FROM Cache WHERE key = ? AND raw = ?',
+            (db_key, raw),
+        ).fetchall()
+        if not rows:
+            return False
+        ((rowid, filename),) = rows
+        if filename is not None:
+            shard._disk.remove(filename)
+        shard._sql('DELETE FROM Cache WHERE rowid = ?', (rowid,))
+        self._journal.append(_encode_delete(index, db_key, raw))
+        return True
