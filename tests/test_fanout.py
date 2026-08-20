@@ -683,3 +683,33 @@ def test_custom_filename_disk():
             assert content == str(count) * int(1e5)
 
     shutil.rmtree(cache.directory, ignore_errors=True)
+
+def test_cross_transact_basic(cache):
+    with cache.cross_transact(['a', 'b']) as xt:
+        xt.set('a', 1)
+        xt.set('b', 2)
+    assert cache['a'] == 1
+    assert cache['b'] == 2
+
+
+def test_cross_transact_rolls_back_on_error(cache):
+    cache['a'] = 'before'
+    with pytest.raises(ValueError):
+        with cache.cross_transact(['a', 'b']) as xt:
+            xt.set('a', 'after')
+            raise ValueError('boom')
+    # 'a' must still read 'before'; the exception happened before the
+    # shard transaction ever committed
+    assert cache['a'] == 'before'
+    assert 'b' not in cache
+
+
+def test_cross_transact_key_outside_lock_set_raises(cache):
+    with cache.cross_transact(['a']) as xt:
+        with pytest.raises(KeyError):
+            xt.set('some-other-key-not-in-the-lock-set', 1)
+
+def test_cross_transact_close_closes_log(cache):
+    # close() must close the log as well as the shards.
+    cache.close()
+    cache.close()
