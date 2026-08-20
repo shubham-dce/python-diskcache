@@ -9,6 +9,15 @@ import sqlite3
 import tempfile
 import time
 
+from .fanout_transaction import (
+    CrossShardTransaction,
+    TransactionLog,
+    begin_shard,
+    commit_shard,
+    rollback_shard,
+    shards_for_keys,
+)
+
 from .core import DEFAULT_SETTINGS, ENOVAL, Cache, Disk, Timeout
 from .persistent import Deque, Index
 
@@ -50,6 +59,10 @@ class FanoutCache:
             )
             for num in range(shards)
         )
+        # separate durable log for cross_transact() -- see
+        # fanout_transaction.py for why this can't just live inside one
+        # of the shards
+        self._xshard_log = TransactionLog(directory)
         self._hash = self._shards[0].disk.hash
         self._caches = {}
         self._deques = {}
@@ -98,6 +111,82 @@ class FanoutCache:
                 shard_transaction = shard.transact(retry=True)
                 stack.enter_context(shard_transaction)
             yield
+
+    @cl.contextmanager
+    def cross_transact(self, keys, retry=True, _debug_hook=None):
+        """Atomically read and write across more than one shard.
+
+        Opt-in alternative to `transact()` for updates that need to be
+        all-or-nothing but touch keys on different shards. Only the shards
+        that `keys` hash to get locked -- every other shard stays free for
+        concurrent writers the whole time this is open.
+
+        The commit is crash-safe. If the process is killed partway through
+        writing to the shards, the next FanoutCache opened on this
+        directory will finish applying whatever was left, so you never end
+        up reading a state where only some of the shards got the update.
+
+        Only touch keys you listed in `keys` -- reading or writing a key
+        that hashes to a shard you didn't lock raises KeyError inside the
+        `with` block.
+
+        >>> cache = FanoutCache()
+        >>> with cache.cross_transact(['a', 'b']) as xt:
+        ...     xt.set('a', 1)
+        ...     xt.set('b', 2)
+        >>> cache['a'], cache['b']
+        (1, 2)
+
+        :param keys: keys this transaction will read or write
+        :param bool retry: retry if a shard is momentarily locked by
+            another writer (default True)
+        :return: context manager yielding a CrossShardTransaction
+        :raises Timeout: if retry is False and a shard can't be locked
+        """
+        indices = shards_for_keys(self, list(keys))
+        assert indices, 'cross_transact() needs at least one key'
+
+        locked = []
+        shards_by_index = {}
+        try:
+            for index in indices:
+                shard = self._shards[index]
+                begin_shard(shard, retry)
+                locked.append(shard)
+                shards_by_index[index] = shard
+
+            session = CrossShardTransaction(self, shards_by_index)
+            yield session
+        except BaseException:
+            for shard in locked:
+                rollback_shard(shard)
+            raise
+        else:
+            if _debug_hook:
+                _debug_hook('before_log_write')
+
+            # Record the transaction before committing any shard.
+            xid = self._xshard_log.begin(session._journal)
+
+            if _debug_hook:
+                _debug_hook('after_log_write')
+
+            entries = session._journal
+            # Commit shards in the same order used when acquiring their locks.
+            for index in indices:
+                commit_shard(shards_by_index[index])
+
+                if _debug_hook:
+                    _debug_hook('after_shard_commit', index)
+
+                for position, entry in enumerate(entries):
+                    if entry['shard'] == index:
+                        self._xshard_log.mark_applied(xid, position)
+
+            if _debug_hook:
+                _debug_hook('before_finish')
+
+            self._xshard_log.finish(xid)
 
     def set(self, key, value, expire=None, read=False, tag=None, retry=False):
         """Set `key` and `value` item in cache.
@@ -516,6 +605,7 @@ class FanoutCache:
         """Close database connection."""
         for shard in self._shards:
             shard.close()
+        self._xshard_log.close()
         self._caches.clear()
         self._deques.clear()
         self._indexes.clear()
