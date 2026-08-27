@@ -450,6 +450,11 @@ class Cache:
         self._local = threading.local()
         self._txn_id = None
 
+        self._eviction_thread = None
+        self._eviction_lock = threading.Lock()
+        self._eviction_wake = threading.Event() # event for background thread
+        self._eviction_stop = threading.Event() # event for shut down
+
         if not op.isdir(directory):
             try:
                 os.makedirs(directory, 0o755)
@@ -816,6 +821,10 @@ class Cache:
                 self._row_insert(db_key, raw, now, columns)
 
             self._cull(now, sql, cleanup)
+
+            if self.eviction_policy == 'size-aware-lfu' and self.volume() > self.size_limit:
+                self._ensure_eviction_thread()
+                self._eviction_wake.set()
 
             return True
 
@@ -2359,6 +2368,8 @@ class Cache:
         except AttributeError:
             pass
 
+        self._stop_eviction_thread()
+
     def __enter__(self):
         # Create connection in thread.
         # pylint: disable=unused-variable
@@ -2523,5 +2534,59 @@ class Cache:
             cleanup(filename)
 
         return True
+
+    def _eviction_worker(self, sample_size=10, max_rounds=20):
+        with self:
+            while True:
+                self._eviction_wake.wait() # signal to start the work
+                self._eviction_wake.clear() # setting the signal back to initial state so that next .wait() call blocks above next time around the loop
+
+                if self._eviction_stop.is_set():
+                    break
+
+                rounds = 0
+                while self.volume() > self.size_limit and rounds < max_rounds:
+                    try:
+                        candidates = self._sample(sample_size)
+                        evicted = self._evict_worst(candidates)
+                    except Timeout:
+                        break
+
+                    if not evicted:
+                        break
+
+                    rounds += 1
+
+    def _ensure_eviction_thread(self):
+        with self._eviction_lock:
+            if self._eviction_thread is None or not self._eviction_thread.is_alive():
+                self._eviction_thread = threading.Thread(
+                    target=self._eviction_worker,
+                    daemon=True
+                )
+
+                self._eviction_thread.start()
+
+    def _stop_eviction_thread(self):
+
+        if threading.current_thread() is self._eviction_thread: # to prevent deadlock so that the worker thread does not try to  get the lock which is already acquired by another thread that called this method and waiting on join
+            return
+
+        with self._eviction_lock:
+            thread = self._eviction_thread
+
+            if thread is None or not thread.is_alive():
+                return
+
+            self._eviction_stop.set()
+
+            self._eviction_wake.set()
+
+            thread.join()
+
+            self._eviction_thread = None
+
+
+
         
         
