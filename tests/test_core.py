@@ -1514,3 +1514,106 @@ def test_evict_worst_no_orphaned_file_after_eviction(cache):
     cache._evict_worst(candidates)
 
     assert len(cache.check()) == 0
+
+def test_ensure_eviction_thread_starts_exactly_one_thread(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+
+    assert cache._eviction_thread is None
+
+    cache._ensure_eviction_thread()
+    first_thread = cache._eviction_thread
+    assert first_thread is not None
+    assert first_thread.is_alive()
+
+    cache._ensure_eviction_thread()
+    assert cache._eviction_thread is first_thread
+
+    cache._stop_eviction_thread()
+
+def test_signaling_wake_evicts_down_to_size_limit(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+    cache.reset('size_limit', int(2e6)) # 2MB size limit
+
+    cache._ensure_eviction_thread()
+
+    for i in range(5):
+        cache[i] = b'x' * int(1e6)
+        for _ in range(5):
+            cache[i] # increasing access count
+
+    assert cache.volume() > cache.size_limit
+
+    cache._eviction_wake.set()
+
+    deadline = time.time() + 5
+    while time.time() < deadline and cache.volume() > cache.size_limit:
+        time.sleep(0.05)
+
+    assert cache.volume() <= cache.size_limit
+    assert len(cache.check()) == 0
+
+    cache._stop_eviction_thread()
+
+def test_stop_eviction_thread_joins_cleanly(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+
+    cache._ensure_eviction_thread()
+    thread = cache._eviction_thread
+    assert thread.is_alive()
+
+    cache._stop_eviction_thread()
+    assert cache._eviction_thread is None
+
+def test_stop_eviction_thread_safe_when_never_started(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+
+    assert cache._eviction_thread is None
+
+    cache._stop_eviction_thread()
+
+    assert cache._eviction_thread is None
+
+def test_set_auto_triggers_eviction(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+    cache.reset('size_limit', int(6e6))
+
+    for i in range(5):
+        cache[i] = b'x' * int(1e6)
+    for i in range(5):
+        for _ in range(5):
+            cache[i]
+
+    assert cache.volume() < cache.size_limit
+    assert cache._eviction_thread is None
+
+    cache['big'] = b'x' * int(1e6)
+
+    assert cache._eviction_thread is not None
+    assert cache._eviction_thread.is_alive()
+
+    deadline = time.time() + 5
+    while time.time() < deadline and cache.volume() > cache.size_limit:
+        time.sleep(0.05)
+
+    assert cache.volume() <= cache.size_limit
+    assert len(cache.check()) == 0
+
+def test_close_stops_worker_without_hang(cache):
+    cache.reset('eviction_policy', 'size-aware-lfu')
+    cache.reset('size_limit', int(2e6))
+
+    cache[0] = b'x' * int(3e6)  # over budget
+
+    deadline = time.time() + 5
+    while time.time() < deadline and cache._eviction_thread is None:
+        time.sleep(0.05)
+
+    thread_ref = cache._eviction_thread
+    assert thread_ref is not None
+
+    start = time.time()
+    cache.close()
+    elapsed = time.time() - start
+
+    assert elapsed < 2
+    assert not thread_ref.is_alive()
